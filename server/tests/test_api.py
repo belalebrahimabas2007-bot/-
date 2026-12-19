@@ -162,6 +162,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len({r["subject"] for r in plan["reviews"]}), 2)
         shorter = self.client.get("/api/plan/today?hours=1", headers=student).json()
         self.assertEqual(shorter["new_lessons_per_day"], 1)
+        self.assertEqual(shorter["estimated_days"], 6)
+        self.assertEqual(plan["new_lessons_per_day"], 3)
+        self.assertEqual(plan["estimated_days"], 2)
         self.assertEqual((len(shorter["new_lessons"]), len(shorter["reviews"])), (1, 1))
 
 
@@ -192,6 +195,11 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/full-review", json={"days": 5},
             headers=student).json()["id"], cycle_id)
         cycle = self.client.get("/api/plan/today", headers=student).json()["full_review"]
+        for hours, capacity in [(0.5, 1), (1, 1), (3, 3), (12, 12)]:
+            estimate = self.client.get(f"/api/plan/today?hours={hours}", headers=student).json()
+            self.assertEqual(estimate["new_lessons_per_day"], capacity)
+            self.assertEqual(estimate["estimated_days"], 0)
+            self.assertTrue(estimate["full_review"]["tasks"])
         self.assertEqual(cycle["total"], 13)
         self.assertGreater(len(cycle["tasks"]), 0)
         task = cycle["tasks"][0]
