@@ -925,11 +925,15 @@ def study_session_stats(authorization: str | None = Header(default=None)):
         "daily": [{"date": day, "seconds": seconds} for day, seconds in daily.items()]}
 
 @app.get("/api/notifications")
-def list_notifications(authorization: str | None = Header(default=None)):
+def list_notifications(limit: int = Query(default=200, ge=1, le=200),
+                       before_id: int | None = Query(default=None, gt=0),
+                       authorization: str | None = Header(default=None)):
     user = auth(authorization)
     with engine.connect() as c:
-        rows = c.execute(select(notifications_table).where(notifications_table.c.user_id == user["id"])
-            .order_by(notifications_table.c.id.desc()).limit(200)).mappings()
+        query = select(notifications_table).where(notifications_table.c.user_id == user["id"])
+        if before_id is not None:
+            query = query.where(notifications_table.c.id < before_id)
+        rows = c.execute(query.order_by(notifications_table.c.id.desc()).limit(limit)).mappings()
         return [{"id": x["id"], "title": x["title"], "body": x["body"],
             "read": bool(x["read_at"]), "created_at": x["created_at"].isoformat()} for x in rows]
 
@@ -1242,7 +1246,8 @@ def today_plan(hours: float = Query(default=3, ge=0.5, le=16),
     with engine.connect() as c:
         year = active_year(c)
         if not year:
-            return {"new_lessons": [], "reviews": [], "hours": hours}
+            return {"new_lessons": [], "reviews": [], "hours": hours,
+                    "new_lessons_per_day": max(1, max_tasks // 2), "estimated_days": 0}
         review_rows = c.execute(select(reviews.c.lesson_id, reviews.c.stage,
             reviews.c.due_at, lessons.c.title.label("title"), subjects.c.title.label("subject"))
             .join(lessons, lessons.c.id == reviews.c.lesson_id)
@@ -1270,7 +1275,10 @@ def today_plan(hours: float = Query(default=3, ge=0.5, le=16),
         scheduled.extend(diverse(daily_reviews, review_limit - len(scheduled)))
         if len(scheduled) >= review_limit:
             break
-    return {"hours": hours, "new_lessons": diverse(lesson_rows, new_limit),
+    new_lessons_per_day = max(1, max_tasks // 2)
+    estimated_days = (len(lesson_rows) + new_lessons_per_day - 1) // new_lessons_per_day
+    return {"hours": hours, "new_lessons_per_day": new_lessons_per_day,
+            "estimated_days": estimated_days, "new_lessons": diverse(lesson_rows, new_limit),
             "reviews": [{**item, "due_at": utc_iso(item["due_at"])} for item in scheduled],
             "full_review": full_review}
 

@@ -1,6 +1,8 @@
 import os
+import secrets
 import tempfile
 import unittest
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -39,6 +41,36 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         return {"Authorization": "Bearer " + r.json()["token"]}
 
+    def test_notification_history_pagination(self):
+        phone = f"+96399{uuid.uuid4().int % 10000000:07d}"
+        password = secrets.token_urlsafe(18)
+        response = self.client.post("/api/register", json={
+            "phone": phone, "password": password, "grade": "ninth",
+            "full_name": "طالب تجريبي", "governorate": "دمشق",
+            "birth_year": 2009, "gender": "male",
+        })
+        self.assertEqual(response.status_code, 200)
+        student = self.login(phone, password)
+        with main.engine.begin() as connection:
+            user_id = connection.execute(main.select(main.users.c.id).where(
+                main.users.c.role == "student")).scalar_one()
+            for index in range(205):
+                main.push_notice(connection, user_id, f"Notice {index}", "Local test")
+        ids = []
+        cursor = None
+        while True:
+            path = "/api/notifications?limit=50"
+            if cursor is not None:
+                path += f"&before_id={cursor}"
+            page = self.client.get(path, headers=student).json()
+            if not page:
+                break
+            ids.extend(row["id"] for row in page)
+            cursor = page[-1]["id"]
+        self.assertEqual(len(ids), 205)
+        self.assertEqual(ids, sorted(set(ids), reverse=True))
+        self.assertEqual(self.client.get("/api/notifications?limit=0", headers=student).status_code, 422)
+
     def test_student_review_cycle(self):
         username = "+963912345678"
         password = "student-long-password"
@@ -67,6 +99,8 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(self.client.get("/api/activation/status", headers=student).json()["active"])
         plan = self.client.get("/api/plan/today", headers=student)
         self.assertEqual(plan.status_code, 200, plan.text)
+        self.assertEqual(plan.json()["new_lessons_per_day"], 3)
+        self.assertEqual(plan.json()["estimated_days"], 1)
         self.assertIn(lesson_id, [lesson["id"] for lesson in plan.json()["new_lessons"]])
         self.assertEqual(self.client.post("/api/study-sessions",
             json={"duration_seconds": 300}, headers=student).status_code, 200)
@@ -127,6 +161,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual((len(plan["new_lessons"]), len(plan["reviews"])), (3, 3))
         self.assertEqual(len({r["subject"] for r in plan["reviews"]}), 2)
         shorter = self.client.get("/api/plan/today?hours=1", headers=student).json()
+        self.assertEqual(shorter["new_lessons_per_day"], 1)
         self.assertEqual((len(shorter["new_lessons"]), len(shorter["reviews"])), (1, 1))
 
 
